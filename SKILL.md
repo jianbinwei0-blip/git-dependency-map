@@ -11,7 +11,9 @@ Build a repeatable workflow for repository-dependency visualization across any p
 
 ## Workflow
 
-1. Sync repositories locally:
+Default to step 3 for existing checkouts: mapping writes only the requested output. Do not sync or index without a request for that operation. GitNexus indexing uses npx and can install software. Run examples from this skill’s directory.
+
+1. Only for explicit sync requests, sync repositories locally:
 ```bash
 ./scripts/sync_github_repos.sh --org <org> --dest <repos_dir> [--limit 200]
 ```
@@ -33,7 +35,7 @@ python3 ./scripts/build_cross_repo_map.py \
   --output-dir <repos_dir>/_dependency_map
 ```
 
-4. Or run all of the above in one command:
+4. For explicitly requested sync and indexing only, run the combined workflow:
 ```bash
 ./scripts/run_full_workflow.sh --org <org> --dest <repos_dir> --index
 ```
@@ -69,7 +71,7 @@ EOF
 
 ## Outputs
 
-- `<repos_dir>/.repo-list.txt`: Synced `owner/repo` list
+- `<repos_dir>/.repo-list.txt`: successful `owner/repo` identities only. New clones use owner/repo directories. Existing flat clones must match origin. Fetch updates remote refs, not checked-out files. On any failure, stop; do not treat partial output as complete.
 - `<repos_dir>/_dependency_map/edges.json`: Structured edge data and evidence
 - `<repos_dir>/_dependency_map/edges.csv`: Flat edge table (includes `dependency_occurrences`)
 - `<repos_dir>/_dependency_map/dependency-map.mmd`: Mermaid graph

@@ -44,6 +44,7 @@ def parse_args() -> argparse.Namespace:
         description="Build a heuristic cross-repo dependency map from local clones.",
     )
     parser.add_argument("--repos-root", required=True, help="Directory containing cloned repos.")
+    parser.add_argument("--print-paths", action="store_true", help="List selected checkout paths for indexing.")
     parser.add_argument("--org", help="GitHub org for owner/repo shorthand matching (e.g. example-org).")
     parser.add_argument(
         "--repo-list-file",
@@ -83,10 +84,15 @@ def parse_repo_ref(value: str) -> Optional[Tuple[str, str]]:
 
 
 def discover_repo_dirs(root: Path) -> List[Path]:
-    return sorted(
-        [p for p in root.iterdir() if p.is_dir() and (p / ".git").is_dir()],
-        key=lambda p: p.name.lower(),
-    )
+    result = []
+    for folder in root.iterdir():
+        if folder.is_symlink() or not folder.is_dir() or folder.name.startswith("."):
+            continue
+        if (folder / ".git").exists():
+            result.append(folder)
+        else:
+            result.extend(p for p in folder.iterdir() if not p.is_symlink() and (p / ".git").exists())
+    return sorted(result)
 
 
 def parse_origin_full_name(repo_dir: Path) -> Optional[str]:
@@ -104,7 +110,9 @@ def parse_origin_full_name(repo_dir: Path) -> Optional[str]:
         return None
 
     url = proc.stdout.strip()
-    parsed = parse_repo_ref(url)
+    if not url.startswith(("https://github.com/", "git@github.com:", "ssh://git@github.com/")):
+        return None
+    parsed = parse_repo_ref(url.replace("ssh://git@github.com/", "https://github.com/"))
     if not parsed:
         return None
     owner, repo = parsed
@@ -116,7 +124,7 @@ def load_allowed_repo_names(repo_list_file: Path) -> set[str]:
     for line in repo_list_file.read_text(encoding="utf-8").splitlines():
         parsed = parse_repo_ref(line)
         if parsed:
-            allowed.add(parsed[1])
+            allowed.add("/".join(parsed).lower())
     return allowed
 
 
@@ -306,7 +314,7 @@ def extract_targets(
     extractors: Sequence[Tuple[re.Pattern[str], Optional[Dict[str, str]]]],
     known_repo_names: set[str],
 ) -> List[Tuple[str, Optional[str]]]:
-    owners_by_repo: Dict[str, Optional[str]] = {}
+    targets: Set[Tuple[str, Optional[str]]] = set()
     for extractor, alias_to_repo in extractors:
         for match in extractor.finditer(line):
             owner: Optional[str] = None
@@ -322,20 +330,8 @@ def extract_targets(
             if not repo:
                 continue
             if repo in known_repo_names:
-                existing_owner = owners_by_repo.get(repo)
-                # Prefer a concrete owner over None if both patterns match.
-                if existing_owner is None and owner is not None:
-                    owners_by_repo[repo] = owner
-                elif repo not in owners_by_repo:
-                    owners_by_repo[repo] = owner
-    return sorted(owners_by_repo.items(), key=lambda item: item[0])
-
-
-def sanitize_mermaid_id(name: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9_]", "_", name)
-    if not cleaned or cleaned[0].isdigit():
-        cleaned = f"r_{cleaned}"
-    return cleaned
+                targets.add((repo, owner))
+    return sorted(targets, key=lambda pair: (pair[0], pair[1] or ""))
 
 
 def main() -> int:
@@ -351,26 +347,37 @@ def main() -> int:
         print(f"no git repos found under: {repos_root}", file=sys.stderr)
         return 1
 
+    identities = {d: parse_origin_full_name(d) for d in repo_dirs}
     if args.repo_list_file:
         repo_list_file = Path(args.repo_list_file).expanduser().resolve()
         if not repo_list_file.is_file():
             print(f"repo list file not found: {repo_list_file}", file=sys.stderr)
             return 1
         allowed = load_allowed_repo_names(repo_list_file)
-        if allowed:
-            repo_dirs = [d for d in repo_dirs if d.name in allowed]
-        if not repo_dirs:
-            print("repo list file did not match any local repos.", file=sys.stderr)
-            return 1
+        repo_dirs = [d for d in repo_dirs if (identities[d] or "").lower() in allowed]
+        if not allowed or {identities[d].lower() for d in repo_dirs} != allowed:
+            sys.exit("Manifest does not match local checkout identities.")
+
+    by_name = defaultdict(list)
+    for directory in repo_dirs:
+        by_name[directory.name].append(directory)
+    labels = {d: d.name if len(by_name[d.name]) == 1 else identities[d] for d in repo_dirs}
+    if None in labels.values() or len(set(labels.values())) != len(repo_dirs):
+        sys.exit("Ambiguous local identities; check duplicate checkouts and origins.")
+
+    if args.print_paths:
+        for directory in repo_dirs:
+            print(directory)
+        return 0
 
     nodes: List[RepoNode] = []
     known_repo_names = {d.name for d in repo_dirs}
     for repo_dir in repo_dirs:
-        full_name = parse_origin_full_name(repo_dir)
+        full_name = identities[repo_dir]
         owner = full_name.split("/")[0] if full_name and "/" in full_name else None
         nodes.append(
             RepoNode(
-                name=repo_dir.name,
+                name=labels[repo_dir],
                 path=str(repo_dir),
                 full_name=full_name,
                 owner=owner,
@@ -390,7 +397,7 @@ def main() -> int:
     chunk_size = 120
 
     for source_dir in repo_dirs:
-        source = source_dir.name
+        source = labels[source_dir]
         repo_name_chunks = list(chunked(sorted(known_repo_names), chunk_size))
         for name_chunk in repo_name_chunks:
             patterns = build_patterns(name_chunk, args.org, go_module_aliases)
@@ -409,6 +416,13 @@ def main() -> int:
                     snippet = snippet[:217] + "..."
 
                 for target, owner in matches:
+                    candidates = by_name[target]
+                    if owner:
+                        candidates = [d for d in candidates if not identities[d] or
+                                      identities[d].lower() == f"{owner}/{target}".lower()]
+                    if len(candidates) != 1:
+                        continue  # unqualified references cannot distinguish two owners
+                    target = labels[candidates[0]]
                     if target == source:
                         continue
 
@@ -515,14 +529,15 @@ def main() -> int:
     mermaid_path = output_dir / "dependency-map.mmd"
     lines = ["graph LR"]
 
+    ids = {n.name: f"r{i}" for i, n in enumerate(nodes)}
     for node in sorted(nodes, key=lambda n: n.name.lower()):
-        node_id = sanitize_mermaid_id(node.name)
+        node_id = ids[node.name]
         lines.append(f'  {node_id}["{node.name}"]')
 
     if edge_list:
         for edge in edge_list:
-            sid = sanitize_mermaid_id(edge["source"])
-            tid = sanitize_mermaid_id(edge["target"])
+            sid = ids[edge["source"]]
+            tid = ids[edge["target"]]
             type_label = ",".join(
                 f"{k}:{v}" for k, v in edge["relation_type_counts"].items()
             )

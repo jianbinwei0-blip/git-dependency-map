@@ -35,6 +35,8 @@ awk -F, 'NR==1 || ($2=="transform" && $4+0>0)' /tmp/example-org-repo-map/_depend
 
 ## Install as a Codex skill
 
+By default, map existing local checkouts with `python3 scripts/build_cross_repo_map.py --repos-root DIR`. The full workflow is an explicit sync: it clones into owner/name, fetches matching origins without switching branches, and exits nonzero on partial failure. Duplicate names are qualified in graph outputs; ambiguous aliases are skipped.
+
 Clone this repo, then place/symlink it under your Codex skills directory, for example:
 
 ```bash

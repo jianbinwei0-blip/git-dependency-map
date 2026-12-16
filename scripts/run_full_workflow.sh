@@ -95,7 +95,7 @@ echo "==> Sync repositories"
 
 if (( DO_INDEX == 1 )); then
   echo "==> Index with GitNexus"
-  index_cmd=("$SCRIPT_DIR/index_with_gitnexus.sh" "--repos-root" "$DEST")
+  index_cmd=("$SCRIPT_DIR/index_with_gitnexus.sh" "--repos-root" "$DEST" "--repo-list-file" "$DEST/.repo-list.txt")
   (( FORCE == 1 )) && index_cmd+=("--force")
   (( EMBEDDINGS == 1 )) && index_cmd+=("--embeddings")
   "${index_cmd[@]}"

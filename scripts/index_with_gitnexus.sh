@@ -18,6 +18,7 @@ EOF
 }
 
 REPOS_ROOT=""
+LIST=""
 FORCE=0
 EMBEDDINGS=0
 
@@ -25,6 +26,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --repos-root)
       REPOS_ROOT="${2:-}"
+      shift 2
+      ;;
+    --repo-list-file)
+      LIST="$2"
       shift 2
       ;;
     --force)
@@ -63,6 +68,9 @@ if ! command -v npx >/dev/null 2>&1; then
   exit 1
 fi
 
+select_cmd=(python3 "$(dirname "$0")/build_cross_repo_map.py" --repos-root "$REPOS_ROOT" --print-paths)
+[[ -z "$LIST" ]] || select_cmd+=(--repo-list-file "$LIST")
+selected="$("${select_cmd[@]}")"
 success=0
 failed=0
 
@@ -82,7 +90,7 @@ while IFS= read -r repo_dir || [[ -n "$repo_dir" ]]; do
     echo "failed   $(basename "$repo_dir")" >&2
     failed=$(( failed + 1 ))
   fi
-done < <(find "$REPOS_ROOT" -mindepth 1 -maxdepth 1 -type d | sort)
+done <<< "$selected"
 
 echo
 echo "Indexed repositories: ${success}"
